@@ -24,6 +24,12 @@ from linkedin_mdp_mcp.invitation_shortlist import (
     _validate_database_snapshot,
     _validate_provider_snapshot,
 )
+from linkedin_mdp_mcp.terminal_replies import (
+    ReplyDecision,
+    ReplyDisposition,
+    ReplyStopOverride,
+    classify_reply_text,
+)
 
 
 @dataclass(frozen=True)
@@ -427,6 +433,52 @@ def _qualified(policy: Mapping[str, Any], profile: str, connected_on: date, now:
     return True, "qualified"
 
 
+def _reply_stop_overrides(value: Any, *, now: datetime) -> dict[tuple[str, str], ReplyStopOverride]:
+    """Parse explicit structured overrides without treating bare booleans as recovery."""
+    if value is None:
+        return {}
+    if not isinstance(value, list):
+        raise TypeError("reply_stop_override_invalid")
+    overrides: dict[tuple[str, str], ReplyStopOverride] = {}
+    for item in value:
+        if not isinstance(item, Mapping) or set(item) != {"profile_url", "activity_id", "reason", "overridden_at"}:
+            raise ValueError("reply_stop_override_invalid")
+        profile = normalize_profile_url(item.get("profile_url"))
+        activity_id = item.get("activity_id")
+        reason = item.get("reason")
+        overridden_at = _aware_time(item.get("overridden_at"))
+        if (
+            profile is None
+            or not isinstance(activity_id, str)
+            or not activity_id.strip()
+            or not isinstance(reason, str)
+            or not reason.strip()
+            or overridden_at is None
+            or overridden_at > now
+        ):
+            raise ValueError("reply_stop_override_invalid")
+        overrides[(profile, activity_id)] = ReplyStopOverride(profile, activity_id, reason, overridden_at)
+    return overrides
+
+
+def _active_terminal_reply(
+    messages: list[DmMessage],
+    profile: str,
+    overrides: Mapping[tuple[str, str], ReplyStopOverride],
+) -> tuple[DmMessage, ReplyDecision] | None:
+    """Return the latest unoverridden deterministic terminal reply for one person."""
+    stopped: list[tuple[DmMessage, ReplyDecision]] = []
+    for item in messages:
+        if item.direction != "inbound":
+            continue
+        decision = classify_reply_text(item.content)
+        if decision.disposition is ReplyDisposition.STOP_PERSON and (profile, item.activity_id) not in overrides:
+            stopped.append((item, decision))
+    if not stopped:
+        return None
+    return max(stopped, key=lambda pair: (pair[0].occurred_at, pair[0].activity_id))
+
+
 def plan_dm_actions(
     evidence: DmEvidence,
     prospects: Mapping[str, Any],
@@ -440,6 +492,7 @@ def plan_dm_actions(
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("clock_timezone_invalid")
     now = now.astimezone(UTC)
+    overrides = _reply_stop_overrides(policy.get("reply_stop_overrides") if isinstance(policy, Mapping) else None, now=now)
     reasons = list(evidence.coverage_reasons)
     connection_reasons: list[str] = []
     try:
@@ -490,6 +543,24 @@ def plan_dm_actions(
         messages = [item for item in evidence.verified if item.profile_url == profile]
         unknown = [item for item in evidence.uncertain if item.profile_url in (profile, None)]
         common = {"profile_url": profile, "prospect_id": row["id"], "date_added": _date_added(row, now), "date_added_source": f"prospects.rows[{prospect_rows.index(row)}].created_at"}
+        terminal = _active_terminal_reply(messages, profile, overrides)
+        if terminal is not None:
+            stopped_message, stopped_decision = terminal
+            report["withheld"].append({
+                **common,
+                "reason": f"terminal_reply_{stopped_decision.classification.value}",
+                "action": "Stop outreach for this person",
+                "message_at": stopped_message.occurred_at.isoformat(),
+                "message": stopped_message.content,
+                "source_refs": [stopped_message.inbox_ref, stopped_message.changelog_ref],
+                "activity_id": stopped_message.activity_id,
+                "read_state": "unknown",
+                "reply_classification": stopped_decision.classification.value,
+                "reply_reason": stopped_decision.reason,
+                "reply_disposition": stopped_decision.disposition.value,
+                "stop_scope": stopped_decision.stop_scope.value if stopped_decision.stop_scope is not None else None,
+            })
+            continue
         if reasons:
             report["withheld"].append({**common, "reason": "source_coverage_incomplete"})
             continue

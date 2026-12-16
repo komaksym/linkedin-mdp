@@ -6,6 +6,7 @@
     "actual_upstream_first_dm": "passed",
     "actual_upstream_media": "passed",
     "actual_upstream_reply": "passed",
+    "actual_upstream_terminal_stop": "passed",
     "all_sections_complete": "passed",
     "complete_sections_and_provenance": "passed",
     "cross_queue_conflict_refused": "passed",

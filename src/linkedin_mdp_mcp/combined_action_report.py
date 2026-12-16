@@ -223,7 +223,10 @@ def combine_action_reports(invitations: Any, dm_actions: Any) -> dict[str, Any]:
             lines.extend(_dm_lines(row, key))
     lines.extend(("DM withheld queue", ""))
     for row in withheld:
-        lines.append(f"{_profile(row)} | reason: {_string(row.get('reason'))} | prospect: {_show(row.get('prospect_id'))} | date added: {_show(row.get('date_added'))} | source: {_show(row.get('date_added_source'))}")
+        detail = ""
+        if "reply_classification" in row:
+            detail = f" | classification: {_string(row.get('reply_classification'))} | reply reason: {_string(row.get('reply_reason'))} | stop scope: {_show(row.get('stop_scope'))}"
+        lines.append(f"{_profile(row)} | reason: {_string(row.get('reason'))} | prospect: {_show(row.get('prospect_id'))} | date added: {_show(row.get('date_added'))} | source: {_show(row.get('date_added_source'))}{detail}")
     lines.extend(("", "DM coverage", f"Reasons: {', '.join(reasons) or 'none'}", f"Upstream freshness: {_show(coverage.get('upstream_freshness'))}", f"Changelog scope: {_show(coverage.get('changelog_scope'))}"))
     text = validate_report_text("\n".join(lines))
     return {"schema_version": 1, "status": status, "invitation_shortlist": dict(inv), "dm_actions": dict(dm), "text": text}

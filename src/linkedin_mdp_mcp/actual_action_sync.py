@@ -19,6 +19,10 @@ from linkedin_mdp_mcp.invitation_shortlist import (
     _validate_provider_snapshot,
 )
 from linkedin_mdp_mcp.invitation_sync import plan_invitation_events
+from linkedin_mdp_mcp.terminal_replies import (
+    TerminalReplyError,
+    build_reply_decision_event,
+)
 
 SOURCE_MAX_AGE = timedelta(days=1)
 CHANGELOG_WINDOW = timedelta(days=28)
@@ -46,7 +50,7 @@ class ActualActionSources:
 
 @dataclass(frozen=True)
 class DmSyncPlan:
-    """Hold only verified positive DM events and unmatched identity counts."""
+    """Hold verified positive DM events, reply decisions, and unmatched identity counts."""
 
     events: tuple[dict[str, Any], ...]
     unmatched: int
@@ -193,6 +197,30 @@ def plan_verified_dm_events(evidence: DmEvidence, prospects_by_key: Mapping[str,
                 "source_evidence": {"inbox": source_inbox, "changelog": source_event},
             },
         })
+        if message.direction == "inbound":
+            try:
+                decision_event = build_reply_decision_event(
+                    account_member_urn=account_member_urn,
+                    prospect_id=prospect_id,
+                    profile_url=message.profile_url,
+                    thread=message.thread,
+                    activity_id=message.activity_id,
+                    text=message.content,
+                    occurred_at=message.occurred_at,
+                    inbox_source_ref=message.inbox_ref,
+                    changelog_source_ref=message.changelog_ref,
+                    source_digest=source_digest,
+                    source_acquired_at=acquired_at,
+                    source_inbox=source_inbox,
+                    source_changelog=source_event,
+                )
+            except TerminalReplyError as exc:
+                raise ActualSyncError("reply_decision_invalid") from exc
+            if decision_event is not None:
+                if decision_event["external_key"] in seen:
+                    raise ActualSyncError("dm_identity_duplicate")
+                seen.add(decision_event["external_key"])
+                events.append(decision_event)
     return DmSyncPlan(tuple(events), unmatched)
 
 

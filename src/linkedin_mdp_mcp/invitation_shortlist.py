@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from linkedin_mdp_mcp.inbox_sync import normalize_profile_url
+from linkedin_mdp_mcp.terminal_replies import active_terminal_stop, overridden_stop_keys
 
 
 class ShortlistInputError(ValueError):
@@ -644,8 +645,16 @@ def _provider_history(invitations: Sequence[Mapping[str, Any]], connections: Seq
 
 
 def _event_suppressed(events: Sequence[Mapping[str, Any]], prospect_ids: set[str]) -> bool:
-    """Check exact prospect-linked suppression events."""
-    return any(row.get("prospect_id") in prospect_ids and row.get("event_type") in _SUPPRESSION_EVENT_TYPES for row in events)
+    """Check exact prospect-linked suppression events and active person-scoped reply stops."""
+    overridden = overridden_stop_keys(events)
+    for row in events:
+        if row.get("prospect_id") not in prospect_ids:
+            continue
+        if row.get("event_type") in _SUPPRESSION_EVENT_TYPES:
+            return True
+        if active_terminal_stop(row, overridden):
+            return True
+    return False
 
 
 def _attributes(row: Mapping[str, Any]) -> Mapping[str, Any]:

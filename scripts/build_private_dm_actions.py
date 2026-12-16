@@ -54,6 +54,13 @@ def _markdown(result: dict[str, Any]) -> str:
             lines.extend((f"### {row['profile_url']}", "", f"- Reason: {row['reason']}", f"- Prospect ID: {row.get('prospect_id', 'unknown')}", f"- Date added: {row.get('date_added') or 'unknown'}", f"- Date source: {row.get('date_added_source') or 'unknown'}"))
             if "message" in row:
                 lines.append(f"- Verified message: {row['message']}")
+            if "reply_classification" in row:
+                if "message_at" in row:
+                    lines.append(f"- Verified message at: {row['message_at']}")
+                lines.append(f"- Reply classification: {row['reply_classification']} ({row.get('reply_reason', 'unknown')})")
+                lines.append(f"- Reply disposition: {row.get('reply_disposition', 'unknown')} | Stop scope: {row.get('stop_scope') or 'unknown'}")
+                if "activity_id" in row:
+                    lines.append(f"- Source activity: {row['activity_id']}")
             if "draft" in row:
                 lines.append(f"- Connected on: {row['connected_on']} (calendar day)")
                 lines.append(f"- Connection source: {row['connection_source']}")

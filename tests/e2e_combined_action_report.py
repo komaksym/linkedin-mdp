@@ -130,6 +130,33 @@ def run_matrix() -> dict[str, str]:
     reply = dm_report([incoming], [activity(incoming, inbound=True)])
     reply_result = combine_action_reports(shortlist_run(source_export(), qualification()), reply)
     check("actual_upstream_reply", len(reply_result["dm_actions"]["reply"]) == 1 and "Owner writes reply" in reply_result["text"])
+    outbound = inbox_row(hours=73, content="Synthetic intro")
+    terminal = inbox_row(inbound=True, hours=1, content="Please remove me from your list")
+    terminal_report = dm_report([outbound, terminal], [activity(outbound), activity(terminal, inbound=True, activity_id="activity-2")])
+    terminal_result = combine_action_reports(shortlist_run(source_export(), qualification()), terminal_report)
+    terminal_row = terminal_result["dm_actions"]["withheld"][0]
+    check(
+        "actual_upstream_terminal_stop",
+        terminal_result["status"] == "partial"
+        and not any(terminal_result["dm_actions"][key] for key in ("reply", "follow_up", "first_dm"))
+        and terminal_row["reason"] == "terminal_reply_opt_out"
+        and terminal_row["reply_classification"] == "opt_out"
+        and terminal_row["reply_reason"] == "explicit_opt_out_remove_me"
+        and terminal_row["reply_disposition"] == "stop_person"
+        and terminal_row["stop_scope"] == "person"
+        and terminal_row["activity_id"] == "call-activity-2"
+        and all(
+            detail in terminal_result["text"]
+            for detail in (
+                "terminal_reply_opt_out",
+                "classification: opt_out",
+                "reply reason: explicit_opt_out_remove_me",
+                "disposition: stop_person",
+                "stop scope: person",
+                "source activity: call-activity-2",
+            )
+        ),
+    )
     media = inbox_row(hours=73, content="Synthetic attachment")
     media["ATTACHMENTS"] = [{"id": "synthetic-media-1"}]
     media_activity = activity(media)

@@ -78,6 +78,27 @@ class Services:
     def provider(self, request: httpx.Request) -> httpx.Response:
         """Return domain-specific real client envelopes or one injected failure."""
         self.provider_calls.append(request)
+        if request.url.path.endswith("memberAuthorizations"):
+            if self.failure == "authorization_unavailable":
+                return httpx.Response(503, json={"message": "synthetic unavailable"})
+            if self.failure == "authorization_missing":
+                return httpx.Response(200, json={"elements": []})
+            if self.failure == "authorization_multiple":
+                return httpx.Response(200, json={"elements": [
+                    {"memberComplianceAuthorizationKey": {"member": OWNER_URN}},
+                    {"memberComplianceAuthorizationKey": {"member": "urn:li:person:synthetic-other"}},
+                ]})
+            if self.failure == "authorization_malformed":
+                return httpx.Response(200, json={"elements": [{"memberComplianceAuthorizationKey": {"member": 42}}]})
+            if self.failure == "authorization_wrong_prefix":
+                member = "urn:li:organization:synthetic-owner"
+            elif self.failure == "authorization_suffix_whitespace":
+                member = "urn:li:person: synthetic-owner"
+            elif self.failure == "authorization_mismatch":
+                member = "urn:li:person:synthetic-other"
+            else:
+                member = OWNER_URN
+            return httpx.Response(200, json={"elements": [{"memberComplianceAuthorizationKey": {"member": member}}]})
         if request.url.path.endswith("memberChangeLogs"):
             if self.failure == "changelog_added_start_time" and "startTime" not in request.url.params:
                 return httpx.Response(200, json={"elements": self.changes, "paging": {"links": [{"rel": "next", "href": "/rest/memberChangeLogs?start=next&startTime=1"}]}})
@@ -88,6 +109,8 @@ class Services:
             return httpx.Response(200, content=json.dumps({"elements": self.changes}, ensure_ascii=True).encode("utf-8"))
         assert request.url.path.endswith("memberSnapshotData")
         domain = request.url.params["domain"]
+        if self.failure == "connections_500" and domain == "CONNECTIONS":
+            return httpx.Response(500, json={"message": "synthetic unavailable"})
         if self.failure == "invitations_404" and domain == "INVITATIONS":
             return httpx.Response(404, json={"message": "synthetic unavailable"})
         if self.failure == "malformed_inbox_envelope" and domain == "INBOX":
@@ -108,6 +131,7 @@ class Services:
                 prospects.append({"id": "different", "linkedin_url_key": PEER})
             return httpx.Response(200, json=prospects)
         self.store_posts += 1
+        assert request.url.path == "/rest/v1/events"
         assert request.url.params["on_conflict"] == "source,external_key"
         assert "resolution=ignore-duplicates" in request.headers["Prefer"]
         batch = json.loads(request.content)
@@ -166,12 +190,18 @@ async def matrix() -> dict[str, str]:
     service = Services()
     dry = await run_service(service)
     check("dry_run_zero_posts", dry.status == "dry_run" and dry.planned_total == 4 and service.store_gets == 1 and service.store_posts == 0)
+    check("authorization_binding_requested_first", service.provider_calls[0].url.path.endswith("memberAuthorizations") and service.provider_calls[0].method == "GET" and all(request.method == "GET" for request in service.provider_calls))
     check("strict_source_gets_before_store", [request.url.params["domain"] for request in service.provider_calls if request.url.path.endswith("memberSnapshotData")] == ["INVITATIONS", "CONNECTIONS", "INBOX"] and service.provider_calls[-1].url.path.endswith("memberChangeLogs"))
     requested = int(service.provider_calls[-1].url.params["startTime"])
     expected = int((datetime.now(UTC) - timedelta(days=28)).timestamp() * 1000)
     check("bounded_changelog_request", abs(requested - expected) < 60_000 and service.provider_calls[-1].method == "GET")
+    coverage = dry.source_coverage
+    domains = coverage.get("domains", {})
+    check("source_coverage_all_domains", set(domains) == {"CONNECTIONS", "INVITATIONS", "INBOX", "CHANGELOG"} and all(entry.get("coverage") == "complete" and entry.get("complete_pagination") is True and entry.get("truncated") is False and entry.get("page_count", 0) >= 1 and entry.get("freshness") == "usable" and entry.get("provider_generation_freshness") == "unknown" and isinstance(entry.get("acquired_at"), str) and entry.get("reason") is None for entry in domains.values()))
+    check("coverage_counts_and_window", domains["CONNECTIONS"]["row_count"] == 1 and domains["INVITATIONS"]["row_count"] == 1 and domains["INBOX"]["row_count"] == 2 and domains["CHANGELOG"]["event_count"] == 2 and domains["CHANGELOG"]["next_start_time"] is not None and abs(domains["CHANGELOG"]["window_start_time"] - int((datetime.now(UTC) - timedelta(days=28)).timestamp() * 1000)) < 60_000)
+    check("coverage_explicit_provider_unknown", coverage.get("provider_generation_freshness") == "unknown" and coverage.get("freshness_gate") == "complete_pagination_and_acquisition_age_within_24h" and coverage.get("account_identity_binding") == "verified" and all(domains[name]["provider_generated_at"] is None for name in domains))
     first = await run_service(service, apply=True)
-    check("one_combined_duplicate_safe_post", first.status == "applied" and first.inserted == 4 and service.store_posts == 1 and len(service.posted[0]) == 4)
+    check("one_combined_duplicate_safe_post", first.status == "applied" and first.inserted == 4 and service.store_posts == 1 and len(service.posted[0]) == 4 and first.account_identity_binding == "verified" and set(first.source_coverage["domains"]) == set(domains) and all(entry["coverage"] == "complete" and entry["freshness"] == "usable" for entry in first.source_coverage["domains"].values()))
     types = {item["event_type"] for item in service.posted[0]}
     check("only_actual_event_types", types == {"LINKEDIN_INVITATION_HISTORY_FOUND", "LINKEDIN_CONNECTION_FOUND", "LINKEDIN_MESSAGE_OUTBOUND", "LINKEDIN_MESSAGE_INBOUND"})
     dms = [item for item in service.posted[0] if item["event_type"].startswith("LINKEDIN_MESSAGE_")]
@@ -229,7 +259,50 @@ async def matrix() -> dict[str, str]:
             pass
         else:
             raise AssertionError(failure)
-        check("source_blocks_" + failure, bad.store_gets == 0 and bad.store_posts == 0)
+        check("source_blocks_" + failure, bad.store_gets == 0 and bad.store_posts == 0 and all(request.method == "GET" for request in bad.provider_calls))
+    for failure in ("authorization_unavailable", "authorization_missing", "authorization_multiple", "authorization_malformed", "authorization_wrong_prefix", "authorization_suffix_whitespace", "authorization_mismatch"):
+        bad = Services(failure=failure)
+        try:
+            await run_service(bad, apply=True)
+        except ActualSyncError as exc:
+            expected_unknown = failure != "authorization_mismatch"
+            check(
+                "authorization_blocks_" + failure,
+                bad.store_gets == 0
+                and bad.store_posts == 0
+                and all(request.method == "GET" for request in bad.provider_calls)
+                and exc.source_coverage is not None
+                and set(exc.source_coverage["domains"]) == {"CONNECTIONS", "INVITATIONS", "INBOX", "CHANGELOG"}
+                and (all(entry["freshness"] == "unknown" for entry in exc.source_coverage["domains"].values()) if expected_unknown else exc.source_coverage["account_identity_binding"] == "unverified"),
+            )
+        else:
+            raise AssertionError(failure)
+    mismatch_urn = Services()
+    try:
+        await run_service(mismatch_urn, apply=True, urn="urn:li:person:synthetic-other")
+    except ActualSyncError as exc:
+        check("authorization_member_must_match_configured_urn", exc.code == "account_identity_mismatch" and mismatch_urn.store_gets == 0 and mismatch_urn.store_posts == 0)
+    else:
+        raise AssertionError("configured URN mismatch")
+    misplaced = message()
+    misplaced["SENDER PROFILE URL"] = OTHER
+    misplaced["RECIPIENT PROFILE URLS"] = [PEER]
+    wrong_account = Services(inbox=[misplaced], changes=[])
+    try:
+        await run_service(wrong_account, apply=True)
+    except ActualSyncError as exc:
+        check("inbox_rows_must_bind_configured_account_profile", exc.code == "account_identity_mismatch" and wrong_account.store_gets == 0 and wrong_account.store_posts == 0)
+    else:
+        raise AssertionError("wrong inbox account binding")
+    malformed_participant = message()
+    malformed_participant["SENDER PROFILE URL"] = "https://example.com/not-linkedin"
+    bad_participant = Services(inbox=[malformed_participant], changes=[])
+    try:
+        await run_service(bad_participant, apply=True)
+    except ActualSyncError as exc:
+        check("malformed_inbox_participant_blocks_before_store", exc.code == "inbox_account_binding_invalid" and bad_participant.store_gets == 0 and bad_participant.store_posts == 0)
+    else:
+        raise AssertionError("malformed inbox participant")
     for account, urn, name in (("https://attacker.invalid/in/x", OWNER_URN, "bad_account"), (ACCOUNT, "wrong-urn", "bad_urn")):
         bad = Services()
         try:
@@ -256,24 +329,25 @@ async def matrix() -> dict[str, str]:
         raise AssertionError("nonboolean apply")
     check("nonboolean_apply_before_provider", not invalid_apply.provider_calls)
     good_sources = await source_envelopes(Services())
+    auth_member = good_sources.authorization_member_urn
     for name, changed in (
-        ("raw_export_mismatch", ActualActionSources({**good_sources.invitations, "raw_elements": [{"snapshotDomain": "INVITATIONS", "snapshotData": []}]}, good_sources.connections, good_sources.inbox, good_sources.changelog)),
-        ("stale_acquisition", ActualActionSources({**good_sources.invitations, "completed_at": (datetime.now(UTC) - timedelta(days=2)).isoformat()}, good_sources.connections, good_sources.inbox, good_sources.changelog)),
-        ("future_acquisition", ActualActionSources(good_sources.invitations, {**good_sources.connections, "completed_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()}, good_sources.inbox, good_sources.changelog)),
-        ("missing_acquisition", ActualActionSources(good_sources.invitations, good_sources.connections, {**good_sources.inbox, "completed_at": None}, good_sources.changelog)),
-        ("invalid_changelog_watermark", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, {**good_sources.changelog, "next_start_time": None})),
-        ("invalid_changelog_shape", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, None)),  # type: ignore[arg-type]
-        ("missing_changelog_scope", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, {key: value for key, value in good_sources.changelog.items() if key != "requested_start_time"})),
-        ("wrong_changelog_scope", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, {**good_sources.changelog, "requested_start_time": 1})),
+        ("raw_export_mismatch", ActualActionSources({**good_sources.invitations, "raw_elements": [{"snapshotDomain": "INVITATIONS", "snapshotData": []}]}, good_sources.connections, good_sources.inbox, good_sources.changelog, auth_member)),
+        ("stale_acquisition", ActualActionSources({**good_sources.invitations, "completed_at": (datetime.now(UTC) - timedelta(days=2)).isoformat()}, good_sources.connections, good_sources.inbox, good_sources.changelog, auth_member)),
+        ("future_acquisition", ActualActionSources(good_sources.invitations, {**good_sources.connections, "completed_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()}, good_sources.inbox, good_sources.changelog, auth_member)),
+        ("missing_acquisition", ActualActionSources(good_sources.invitations, good_sources.connections, {**good_sources.inbox, "completed_at": None}, good_sources.changelog, auth_member)),
+        ("invalid_changelog_watermark", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, {**good_sources.changelog, "next_start_time": None}, auth_member)),
+        ("invalid_changelog_shape", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, None, auth_member)),  # type: ignore[arg-type]
+        ("missing_changelog_scope", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, {key: value for key, value in good_sources.changelog.items() if key != "requested_start_time"}, auth_member)),
+        ("wrong_changelog_scope", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, {**good_sources.changelog, "requested_start_time": 1}, auth_member)),
+        ("missing_authorization_binding", ActualActionSources(good_sources.invitations, good_sources.connections, good_sources.inbox, good_sources.changelog, None)),
     ):
         bad = Services()
         try:
             await run_service(bad, apply=True, sources=changed)
-        except ActualSyncError:
-            pass
+        except ActualSyncError as exc:
+            check(name + "_zero_store_access", bad.store_gets == 0 and bad.store_posts == 0 and exc.source_coverage is not None and set(exc.source_coverage["domains"]) == {"CONNECTIONS", "INVITATIONS", "INBOX", "CHANGELOG"})
         else:
             raise AssertionError(name)
-        check(name + "_zero_store_access", bad.store_gets == 0 and bad.store_posts == 0)
     malformed_row = message()
     malformed_row.pop("CONVERSATION ID")
     malformed = Services(inbox=[malformed_row], changes=[])
@@ -370,8 +444,10 @@ async def matrix() -> dict[str, str]:
             stdout = io.StringIO()
             with patch.object(cli.LinkedInMDPClient, "from_env", return_value=linkedin), patch.object(cli.SupabaseClient, "from_env", return_value=supabase), contextlib.redirect_stdout(stdout):
                 code = await cli.run(False, ACCOUNT, OWNER_URN, output)
-        evidence = json.loads((output / "actual-action-sync.json").read_text(encoding="utf-8"))
+        manifest_text = (output / "actual-action-sync.json").read_text(encoding="utf-8")
+        evidence = json.loads(manifest_text)
         check("cli_dry_default_private_manifest", code == 0 and stdout.getvalue() == "DRY_RUN_COMPLETE\n" and service.store_posts == 0 and evidence["status"] == "dry_run" and stat.S_IMODE(output.stat().st_mode) == 0o700 and stat.S_IMODE((output / "actual-action-sync.json").stat().st_mode) == 0o600)
+        check("cli_manifest_coverage_aggregate_only", evidence["source_coverage"]["account_identity_binding"] == "verified" and set(evidence["source_coverage"]["domains"]) == {"CONNECTIONS", "INVITATIONS", "INBOX", "CHANGELOG"} and all(entry["freshness"] == "usable" for entry in evidence["source_coverage"]["domains"].values()) and "synthetic-peer" not in manifest_text and "Synthetic message" not in manifest_text and ACCOUNT not in manifest_text)
         no_output = io.StringIO()
         with patch.object(cli.LinkedInMDPClient, "from_env", side_effect=AssertionError("must not construct client")), contextlib.redirect_stdout(no_output):
             code = await cli.run(True, ACCOUNT, OWNER_URN, output)
@@ -410,6 +486,19 @@ async def matrix() -> dict[str, str]:
         with patch.object(cli.LinkedInMDPClient, "from_env", return_value=linkedin), patch.object(cli.SupabaseClient, "from_env", return_value=supabase), contextlib.redirect_stdout(stdout):
             code = await cli.run(True, ACCOUNT, OWNER_URN)
     check("cli_unknown_write_fixed_diagnostic", code == 1 and stdout.getvalue() == "PERSISTENCE_OUTCOME_UNKNOWN\n" and len(service.state) == 4)
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "blocked"
+        service = Services(failure="connections_500")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(service.provider)) as provider_http, httpx.AsyncClient(transport=httpx.MockTransport(service.store)) as store_http:
+            linkedin = LinkedInMDPClient("synthetic-token", http=provider_http, max_retries=0)
+            supabase = SupabaseClient("https://store.example.test", "synthetic-key", http=store_http)
+            stdout = io.StringIO()
+            with patch.object(cli.LinkedInMDPClient, "from_env", return_value=linkedin), patch.object(cli.SupabaseClient, "from_env", return_value=supabase), contextlib.redirect_stdout(stdout):
+                code = await cli.run(True, ACCOUNT, OWNER_URN, output)
+        blocked = json.loads((output / "actual-action-sync.json").read_text(encoding="utf-8"))
+        blocked_domains = blocked["source_coverage"]["domains"]
+        check("cli_failed_run_writes_blocked_status_manifest", code == 1 and stdout.getvalue() == "FAILED\n" and service.store_gets == 0 and service.store_posts == 0 and blocked["status"] == "blocked" and blocked["failure_code"] == "source_acquisition_failed" and blocked["inserted"] is None and stat.S_IMODE(output.stat().st_mode) == 0o700 and stat.S_IMODE((output / "actual-action-sync.json").stat().st_mode) == 0o600)
+        check("blocked_manifest_marks_unacquired_domains_unknown", blocked["source_coverage"]["account_identity_binding"] == "unverified" and blocked_domains["INVITATIONS"]["coverage"] == "complete" and blocked_domains["INVITATIONS"]["freshness"] == "usable" and all(blocked_domains[name]["coverage"] == "unknown" and blocked_domains[name]["freshness"] == "unknown" and blocked_domains[name]["acquired_at"] is None and blocked_domains[name]["provider_generation_freshness"] == "unknown" for name in ("CONNECTIONS", "INBOX", "CHANGELOG")))
     return verdicts
 
 

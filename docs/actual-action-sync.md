@@ -22,10 +22,10 @@ All LinkedIn requests are GET-only against the reviewed MDP endpoints. The colle
 3. Read strict, fully paginated CONNECTIONS, INVITATIONS, and INBOX snapshots with `max_pages=50`. Reject provider failures, missing pages, truncation, changed request scope, malformed envelopes, domain mismatches, and exported-row mismatches.
 4. Read the strict member changelog starting at `requested_at - 28 days` with `count=50` and `max_pages=50`. Reject unavailable, truncated, malformed, out-of-scope, future, or stale changelog data.
 5. Require acquisition age at most 24 hours without a future clock for every snapshot and the changelog. Complete pagination plus this acquisition gate is the usable freshness verdict. Provider generation freshness stays explicit as `unknown`; acquisition time is never treated as provider generation time.
-6. Require every INBOX row to bind its participants to the configured canonical account profile URL and the changelog scope to the exact requested 28-day window.
+6. Require every identified INBOX participant set to include the configured canonical account profile URL and the changelog scope to match the exact requested 28-day window. Participant-less provider rows stay scoped classifier uncertainty instead of causing a global binding failure.
 7. Validate DM correlation and coverage with the reviewed classifier before reading prospects or inserting events.
 
-Any global failure exits nonzero, writes zero events, and never reads or writes the event store. Safer scoped DM uncertainty keeps unrelated verified events eligible. A future connection calendar day also aborts before store access.
+Any global failure exits nonzero, writes zero events, and never reads or writes the event store. Safer scoped DM uncertainty keeps unrelated verified events eligible. Identified INBOX rows for another profile still abort before store access. A future connection calendar day also aborts before store access.
 
 ## Persistence
 
@@ -55,4 +55,4 @@ Missing or unverified timestamps stay `acquired_at: null` and `freshness: unknow
 
 ## Verification
 
-`tests/e2e_actual_action_sync.py` and `tests/test_collector.py` exercise the real client and Supabase REST boundaries with synthetic HTTP responses and a duplicate-enforcing fake event store. They cover complete all-domain acquisition, bounded changelog requests, identity and authorization binding failures, incomplete pagination, truncation, response shapes, stale/future/missing acquisitions, changelog window failures, zero-store global failures, dry-run/apply opt-in, replay duplicate safety, terminal stop and manual review facts, per-domain coverage manifests, and blocked failure manifests. Prior per-domain scripts remain legacy manual tools; the new nightly workflow uses this collector as its single ingestion path.
+`tests/e2e_actual_action_sync.py` and `tests/test_collector.py` exercise the real client and Supabase REST boundaries with synthetic HTTP responses and a duplicate-enforcing fake event store. They cover complete all-domain acquisition, bounded changelog requests, identity and authorization binding failures, scoped anonymous INBOX uncertainty, incomplete pagination, truncation, response shapes, stale/future/missing acquisitions, changelog window failures, zero-store global failures, dry-run/apply opt-in, replay duplicate safety, terminal stop and manual review facts, per-domain coverage manifests, and blocked failure manifests. Prior per-domain scripts remain legacy manual tools; the new nightly workflow uses this collector as its single ingestion path.

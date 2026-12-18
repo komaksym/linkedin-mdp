@@ -2,6 +2,7 @@
   "run_status": "passed",
   "scenarios": {
     "above_total_insert_count_unknown": "passed",
+    "anonymous_inbox_row_scoped_uncertainty": "passed",
     "attachment_only_durable_evidence": "passed",
     "authorization_binding_requested_first": "passed",
     "authorization_blocks_authorization_malformed": "passed",

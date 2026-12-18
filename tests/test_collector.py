@@ -234,6 +234,41 @@ async def test_collector_rejects_account_identity_binding_failures_before_store(
     assert bad_row.store_gets == 0 and bad_row.store_posts == 0
 
 
+async def test_collector_scopes_anonymous_inbox_rows_without_weakening_binding() -> None:
+    """Participant-less provider rows stay scoped uncertainty; verified rows still write."""
+    anonymous = message()
+    anonymous["CONVERSATION ID"] = "anonymous-thread"
+    anonymous.pop("SENDER PROFILE URL")
+    anonymous["RECIPIENT PROFILE URLS"] = []
+    service = Services(inbox=[message(), message(inbound=True, minutes=10), anonymous])
+    summary = await run_service(service, apply=True)
+    assert summary.status == "applied"
+    assert summary.account_identity_binding == "verified"
+    assert summary.planned_total == 4
+    assert summary.inserted == 4
+    assert summary.uncertain_count == 1
+    assert len(service.posted) == 1
+    assert {event["event_type"] for event in service.posted[0]} == {
+        "LINKEDIN_CONNECTION_FOUND",
+        "LINKEDIN_INVITATION_HISTORY_FOUND",
+        "LINKEDIN_MESSAGE_INBOUND",
+        "LINKEDIN_MESSAGE_OUTBOUND",
+    }
+    assert all(request.method == "GET" for request in service.provider_calls)
+
+    other_identified = message()
+    other_identified.pop("SENDER PROFILE URL")
+    other_identified["RECIPIENT PROFILE URLS"] = [OTHER]
+    failed = Services(inbox=[other_identified], changes=[])
+    try:
+        await run_service(failed, apply=True)
+    except CollectorError as exc:
+        assert exc.code == "inbox_account_binding_invalid"
+    else:
+        raise AssertionError("identified other-account row must fail closed")
+    assert failed.store_gets == 0 and failed.store_posts == 0
+
+
 async def test_collector_rejects_global_source_incompleteness_and_freshness_before_store() -> None:
     """Truncation, shape, acquisition freshness, and changelog window failures block writes."""
     for failure in (

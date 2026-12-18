@@ -611,7 +611,7 @@ def _validate_account_inputs(
 def _validate_inbox_account_binding(
     rows: Sequence[Mapping[str, Any]], account_profile_url: str
 ) -> None:
-    """Require every INBOX row to bind its participants to the configured account."""
+    """Bind identified INBOX participants to the account; leave anonymous rows scoped."""
     for row in rows:
         if not isinstance(row, Mapping):
             raise CollectorError("inbox_account_binding_invalid")
@@ -619,17 +619,25 @@ def _validate_inbox_account_binding(
         recipients_raw = row.get("RECIPIENT PROFILE URLS")
         if isinstance(recipients_raw, str):
             recipients_raw = [recipients_raw]
-        if (
+        recipients = (
+            [normalize_profile_url(item) for item in recipients_raw]
+            if isinstance(recipients_raw, list)
+            else []
+        )
+        identified = {item for item in (sender, *recipients) if item is not None}
+        if not identified:
+            continue
+        if account_profile_url in identified:
+            continue
+        malformed = (
             sender is None
             or not isinstance(recipients_raw, list)
-            or not recipients_raw
-        ):
+            or not recipients
+            or any(item is None for item in recipients)
+        )
+        if malformed:
             raise CollectorError("inbox_account_binding_invalid")
-        recipients = [normalize_profile_url(item) for item in recipients_raw]
-        if any(item is None for item in recipients):
-            raise CollectorError("inbox_account_binding_invalid")
-        if account_profile_url not in {sender, *(item for item in recipients if item is not None)}:
-            raise CollectorError("account_identity_mismatch")
+        raise CollectorError("account_identity_mismatch")
 
 
 def _validate_sources(

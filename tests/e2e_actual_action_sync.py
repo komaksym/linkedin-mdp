@@ -294,6 +294,29 @@ async def matrix() -> dict[str, str]:
         check("inbox_rows_must_bind_configured_account_profile", exc.code == "account_identity_mismatch" and wrong_account.store_gets == 0 and wrong_account.store_posts == 0)
     else:
         raise AssertionError("wrong inbox account binding")
+    anonymous = message()
+    anonymous["CONVERSATION ID"] = "anonymous-thread"
+    anonymous.pop("SENDER PROFILE URL")
+    anonymous["RECIPIENT PROFILE URLS"] = []
+    anonymous_service = Services(inbox=[message(), message(inbound=True, minutes=10), anonymous])
+    anonymous_summary = await run_service(anonymous_service, apply=True)
+    check(
+        "anonymous_inbox_row_scoped_uncertainty",
+        anonymous_summary.status == "applied"
+        and anonymous_summary.account_identity_binding == "verified"
+        and anonymous_summary.planned_total == 4
+        and anonymous_summary.inserted == 4
+        and anonymous_summary.uncertain_count == 1
+        and len(anonymous_service.posted) == 1
+        and {event["event_type"] for event in anonymous_service.posted[0]}
+        == {
+            "LINKEDIN_CONNECTION_FOUND",
+            "LINKEDIN_INVITATION_HISTORY_FOUND",
+            "LINKEDIN_MESSAGE_INBOUND",
+            "LINKEDIN_MESSAGE_OUTBOUND",
+        }
+        and all(request.method == "GET" for request in anonymous_service.provider_calls),
+    )
     malformed_participant = message()
     malformed_participant["SENDER PROFILE URL"] = "https://example.com/not-linkedin"
     bad_participant = Services(inbox=[malformed_participant], changes=[])

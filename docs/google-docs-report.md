@@ -21,7 +21,7 @@ Bookmark one owner-only Google Doc. The reporter updates its automated section a
    https://www.googleapis.com/auth/drive.metadata.readonly
    ```
 
-   Obtain a refresh token through Google's documented OAuth authorization-code flow. Keep the client secret and refresh token out of source code, command logs, chat, and PRs. The connected Codex Google Drive app's authorization is separate and cannot be reused by GitHub Actions. An external OAuth app in **Testing** generally gets a seven-day refresh token for these scopes; use a durable consent configuration before enabling an unattended schedule. See [Google's OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) and [refresh-token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration).
+   Obtain a refresh token through Google's documented OAuth authorization-code flow. Keep the client secret and refresh token out of source code, command logs, chat, and PRs. The connected Codex Google Drive app's authorization is separate and cannot be reused by GitHub Actions. An external OAuth app in **Testing** generally gets a seven-day refresh token for these scopes; use a durable consent configuration only if an unattended schedule is ever restored. See [Google's OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) and [refresh-token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration).
 
 3. Add these **GitHub Actions repository secrets** using GitHub's secret settings:
 
@@ -34,11 +34,11 @@ Bookmark one owner-only Google Doc. The reporter updates its automated section a
 
 4. After the reporting change and its reconciliation dependency reach `main`, manually run **Private Morning Report** on `main`. Open the Doc and verify its actual timestamp, status, and counts against the reconciliation outcome. Check that your notes survived. A synthetic test does not replace this live authorization and delivery check.
 
-5. Only after that check, set the repository variable `GOOGLE_DOC_REPORT_ENABLED` to `true`. Remove it or set it to `false` to disable automatic runs. Manual dispatch remains available for recovery.
+5. The daily schedule is retired. Manual dispatch from `main` is the only run path, and the `GOOGLE_DOC_REPORT_ENABLED` repository variable is no longer read.
 
-## Schedule and privacy
+## Manual dispatch and privacy
 
-The workflow requests a run daily at 06:17 UTC: 07:17 in Warsaw in winter and 08:17 in summer. GitHub scheduling is best effort, can be delayed, and can be disabled after inactivity in public repositories. The workflow runs only from `main` and shares a concurrency group with the existing sync workflow so the two do not reconcile simultaneously. GitHub concurrency can replace pending runs; it is not a durable queue. Bookmarking the Doc gives one-click access even if the latest run fails, so always check its timestamp.
+The workflow has no scheduled trigger. Dispatch it manually on `main` only for historical recovery. It shares the `connections-reconciliation` concurrency group with the manual **Sync LinkedIn Connections** workflow so they do not reconcile simultaneously. GitHub concurrency can replace pending runs; it is not a durable queue. Bookmarking the Doc gives one-click access even if the latest run fails, so always check its timestamp.
 
 The reporting workflow prints only fixed status messages. It does not upload the report as an artifact, write a job summary, or cache report data. The code, workflow, run status, and generic failure category remain public because the repository is public. The older **Sync LinkedIn Connections** workflow still prints its existing aggregate summary; this change does not alter its output.
 

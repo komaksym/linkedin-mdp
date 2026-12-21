@@ -1,8 +1,6 @@
-name: Nightly LinkedIn connections sync
+name: Legacy manual LinkedIn connections sync
 
 on:
-  schedule:
-    - cron: '30 4 * * *'
   workflow_dispatch:
 
 permissions:

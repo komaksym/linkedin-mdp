@@ -2,15 +2,13 @@ name: Private Morning Report
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17 6 * * *'
 
 permissions:
   contents: read
 
 jobs:
   report:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.GOOGLE_DOC_REPORT_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: connections-reconciliation
       cancel-in-progress: false
